@@ -10,14 +10,20 @@ LOG_MODULE_REGISTER(MEGABRAIN, LOG_LEVEL_DBG);
 
 #define PORTA_A DT_NODELABEL(gpioa)
 #define PORTA_B DT_NODELABEL(gpiob)
+#define PORTA_D DT_NODELABEL(gpiod)
 #define PINO_RELE1 9 // PTB 9
 #define PINO_RELE2 10 // PTB 10
 #define PIN_MASK (BIT(PINO_RELE1) | BIT(PINO_RELE2))
 
 #define PINO_FIMH 12 // PTA 12
-#define PINO_FIML 13 // PTA 13
+#define PINO_FIML 0 // PTD 0
 
 #define ONOFF 11 // PTB 11
+
+#define DEBOUNCE_TIME_MS 20
+
+static struct k_work_delayable debounce_h;
+static struct k_work_delayable debounce_l;
 
 //ADC-LDR
 #define ADC_RESOLUTION   12
@@ -35,41 +41,59 @@ LOG_MODULE_REGISTER(MEGABRAIN, LOG_LEVEL_DBG);
 
 static int16_t sample_buffer_L;
 static int16_t sample_buffer_O;
+static int16_t sample_buffer_noite;
 
 int verificador = 0;
 
 const struct device *gpioa_dev = DEVICE_DT_GET(PORTA_A);
 const struct device *gpiob_dev = DEVICE_DT_GET(PORTA_B);
+const struct device *gpiod_dev = DEVICE_DT_GET(PORTA_D);
 
 static struct gpio_callback fim_cb_data_h;
 static struct gpio_callback fim_cb_data_l;
 
-void fim_isr_h (const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
-    /*if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
+
+void debounce_h_handler(struct k_work *work)
+{
+    int estado = gpio_pin_get(gpioa_dev, PINO_FIMH);
+
+    if (estado == 0) {
+        LOG_INF("Fim de curso SUPERIOR acionado!");
+        if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
         gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-    } else {
-        gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        } else {
+            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        }
+        gpio_pin_set(gpiob_dev, ONOFF, 1);
+        k_msleep(3000);
+        gpio_pin_set(gpiob_dev, ONOFF, 0);
+        LOG_INF("feito alto");
     }
-    gpio_pin_set(gpiob_dev, ONOFF, 1);
-    k_msleep(3000);
-    gpio_pin_set(gpiob_dev, ONOFF, 0);
-    */
-    LOG_INF("interrupcao! alto !!");
-    gpio_remove_callback(gpioa_dev, &fim_cb_data_h);
+}
+
+void debounce_l_handler(struct k_work *work)
+{
+    int estado = gpio_pin_get(gpiod_dev, PINO_FIML);
+
+    if (estado == 0) {
+        LOG_INF("Fim de curso INFERIOR acionado!");
+        if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
+            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+        } else {
+            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        }
+        gpio_pin_set(gpiob_dev, ONOFF, 1);
+        k_msleep(3000);
+        gpio_pin_set(gpiob_dev, ONOFF, 0);
+        LOG_INF("feito baixo");
+    }
+}
+void fim_isr_h (const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
+   k_work_reschedule(&debounce_h, K_MSEC(DEBOUNCE_TIME_MS));
 }
 
 void fim_isr_l (const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
-    /*if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
-        gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-    } else {
-        gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
-    }
-    gpio_pin_set(gpiob_dev, ONOFF, 1);
-    k_msleep(3000);
-    gpio_pin_set(gpiob_dev, ONOFF, 0);
-    */
-    LOG_INF("interrupcao! baixo!!");
-    gpio_remove_callback(gpioa_dev, &fim_cb_data_l);
+    k_work_reschedule(&debounce_l, K_MSEC(DEBOUNCE_TIME_MS));
 }
 
 
@@ -100,7 +124,22 @@ int main (void) {
         .channel_id = ADC_CHANNEL_ID_O,
         .differential = 0,
     };
+    struct adc_channel_cfg channel5_cfg = {
+        .gain = ADC_GAIN,
+        .reference = ADC_REFERENCE,
+        .acquisition_time = ADC_ACQUISITION_TIME,
+        .channel_id = ADC_CHANNEL_ID_NOITE,
+        .differential = 0,
+    };
+    if (adc_channel_setup(adc_dev, &channel3_cfg) !=0) {
+        printk("Erro ao configurar canal ADC\n");
+        return 1;
+    }
     if (adc_channel_setup(adc_dev, &channel4_cfg) !=0) {
+        printk("Erro ao configurar canal ADC\n");
+        return 1;
+    }
+    if (adc_channel_setup(adc_dev, &channel5_cfg) !=0) {
         printk("Erro ao configurar canal ADC\n");
         return 1;
     }
@@ -117,6 +156,12 @@ int main (void) {
         .buffer_size = sizeof(sample_buffer_O),
         .resolution = ADC_RESOLUTION,
     };
+    struct adc_sequence sequence5 = {
+        .channels = BIT(ADC_CHANNEL_ID_NOITE),
+        .buffer = &sample_buffer_noite,
+        .buffer_size = sizeof(sample_buffer_noite),
+        .resolution = ADC_RESOLUTION,
+    };
     // Configuração rele
 
     if(!device_is_ready(gpioa_dev)) {
@@ -125,7 +170,11 @@ int main (void) {
     }
 
     if(!device_is_ready(gpiob_dev)) {
-        LOG_ERR("ERRO: Porta A não está pronta");
+        LOG_ERR("ERRO: Porta B não está pronta");
+        return 1;
+    }
+    if(!device_is_ready(gpiod_dev)) {
+        LOG_ERR("ERRO: Porta D não está pronta");
         return 1;
     }
     int ret1  = gpio_pin_configure(gpiob_dev, PINO_RELE1, GPIO_OUTPUT_ACTIVE);
@@ -144,7 +193,7 @@ int main (void) {
         return;
     }
 
-    int ret4 = gpio_pin_configure(gpioa_dev, PINO_FIML, GPIO_INPUT | GPIO_PULL_UP);
+    int ret4 = gpio_pin_configure(gpiod_dev, PINO_FIML, GPIO_INPUT | GPIO_PULL_UP);
     if (ret4 != 0) {
         printk("Erro ao configurar pino %d\n", PINO_FIML);
         return;
@@ -155,27 +204,53 @@ int main (void) {
         LOG_ERR("ERRO: falhou em configurar pino %d\n", ONOFF);
     }
 
+    k_work_init_delayable(&debounce_h, debounce_h_handler);
+    k_work_init_delayable(&debounce_l, debounce_l_handler);
 
     //printk("Estado do pino 1: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE1));
     //printk("Estado do pino 2: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE2));
 
     gpio_pin_interrupt_configure(gpioa_dev, PINO_FIMH, GPIO_INT_EDGE_FALLING);
-    gpio_pin_interrupt_configure(gpioa_dev, PINO_FIML, GPIO_INT_EDGE_FALLING);
+    gpio_pin_interrupt_configure(gpiod_dev, PINO_FIML, GPIO_INT_EDGE_FALLING);
     gpio_init_callback(&fim_cb_data_h, fim_isr_h, BIT(PINO_FIMH));
     gpio_add_callback(gpioa_dev, &fim_cb_data_h);
 
     gpio_init_callback(&fim_cb_data_l, fim_isr_l, BIT(PINO_FIML));
-    gpio_add_callback(gpioa_dev, &fim_cb_data_l);
+    gpio_add_callback(gpiod_dev, &fim_cb_data_l);
 
     while(1) {
-       // LOG_INF("Estado do pino 1: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE1));
-       // LOG_INF("Estado do pino 2: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE2));
-        k_msleep(2000);
-        gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-       // LOG_INF("Estado do pino 2: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE1));
-        //LOG_INF("Estado do pino 1: %d\n", gpio_pin_get(gpiob_dev, PINO_RELE2));
-        k_msleep(2000);
-        gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        int err3 = adc_read(adc_dev, &sequence3);
+        int err4 = adc_read(adc_dev, &sequence4);
+        int err5 = adc_read(adc_dev, &sequence5);
+       
+        if (err3 !=0) {
+            printk("Falha na leitura do ADC: %d\n", err3);
+        }
+        else if (err4 !=0) {
+            printk("Falha na leitura do ADC: %d\n", err4);
+        }
+        else if (err5 !=0) {
+            printk("Falha na leitura do ADC: %d\n", err5);
+        }
+        else {
+            int32_t Lmv = sample_buffer_L;
+            int32_t Omv = sample_buffer_O;
+            int32_t noitemv = sample_buffer_noite;
+            adc_raw_to_millivolts (ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &Lmv);
+            adc_raw_to_millivolts (ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &Omv);
+            adc_raw_to_millivolts (ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &noitemv);
+            uint32_t VL = Lmv - Omv;
+            uint32_t VO = Omv;
+            printk("ADC Leste: %d (raw), %d mV\n", sample_buffer_L, VL);
+            printk("ADC Oeste: %d (raw), %d mV\n", sample_buffer_O, VO);
+            printk("ADC noite: %d (raw), %d mV\n", sample_buffer_noite, noitemv);
+            printk("\n");
+
+            k_msleep(2000);
+            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+            k_msleep(2000);
+            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        }
     }
     return 0;
 }
