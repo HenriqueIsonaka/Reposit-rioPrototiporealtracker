@@ -7,7 +7,8 @@
 
 LOG_MODULE_REGISTER(MEGABRAIN, LOG_LEVEL_DBG);
 
-
+// Para oeste: PINMASK setbits(1). Para leste: PINMASK clearbits(0)
+// fim alto: oeste. fim baixo: leste
 #define PORTA_A DT_NODELABEL(gpioa)
 #define PORTA_B DT_NODELABEL(gpiob)
 #define PORTA_D DT_NODELABEL(gpiod)
@@ -31,19 +32,20 @@ static struct k_work_delayable debounce_l;
 #define ADC_REFERENCE   ADC_REF_INTERNAL
 #define ADC_ACQUISITION_TIME   ADC_ACQ_TIME_DEFAULT
 #define ADC_VREF_MV   3300
-#define ADC_CHANNEL_ID_L   0 // PTB 0 --3
-#define ADC_CHANNEL_ID_O   1 //PTB 1 --4
-#define ADC_CHANNEL_ID_NOITE 2 // PTB 20
-// #define margem_LDR 100 // a ser definido
-// #define Delay_Leitura 2000 // a ser definido
-// #define Noite   200 // a ser definido
-// #define Tempo_dormir  15000
+#define ADC_CHANNEL_ID_L   8 // PTB 0 --3
+#define ADC_CHANNEL_ID_O   9 //PTB 1 --4
+#define ADC_CHANNEL_ID_NOITE 12 // PTB 2
+#define margem_LDR 100 // a ser definido
+#define Delay_Leitura 2000 // a ser definido
+#define Noite   2000 // a ser definido
+#define Tempo_dormir  15000
 
 static int16_t sample_buffer_L;
 static int16_t sample_buffer_O;
 static int16_t sample_buffer_noite;
 
 int verificador = 0;
+int estaNoite = 0;
 
 const struct device *gpioa_dev = DEVICE_DT_GET(PORTA_A);
 const struct device *gpiob_dev = DEVICE_DT_GET(PORTA_B);
@@ -52,6 +54,7 @@ const struct device *gpiod_dev = DEVICE_DT_GET(PORTA_D);
 static struct gpio_callback fim_cb_data_h;
 static struct gpio_callback fim_cb_data_l;
 
+int32_t ldrnoite = 0;
 
 void debounce_h_handler(struct k_work *work)
 {
@@ -60,12 +63,11 @@ void debounce_h_handler(struct k_work *work)
     if (estado == 0) {
         LOG_INF("Fim de curso SUPERIOR acionado!");
         if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
-        gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
         } else {
             gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
         }
-        gpio_pin_set(gpiob_dev, ONOFF, 1);
-        k_msleep(3000);
+        k_busy_wait(1000000);
         gpio_pin_set(gpiob_dev, ONOFF, 0);
         LOG_INF("feito alto");
     }
@@ -77,15 +79,13 @@ void debounce_l_handler(struct k_work *work)
 
     if (estado == 0) {
         LOG_INF("Fim de curso INFERIOR acionado!");
-        if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
-            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-        } else {
-            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
-        }
-        gpio_pin_set(gpiob_dev, ONOFF, 1);
-        k_msleep(3000);
+        gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+        k_busy_wait(1000000);
         gpio_pin_set(gpiob_dev, ONOFF, 0);
         LOG_INF("feito baixo");
+        if(ldrnoite > Noite) {
+            estaNoite = 1;
+        }
     }
 }
 void fim_isr_h (const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
@@ -199,7 +199,7 @@ int main (void) {
         return;
     }
 
-    int ret5  = gpio_pin_configure(gpiob_dev, ONOFF, GPIO_OUTPUT_INACTIVE);
+    int ret5  = gpio_pin_configure(gpiob_dev, ONOFF, GPIO_OUTPUT_ACTIVE);
     if(ret5 < 0) {
         LOG_ERR("ERRO: falhou em configurar pino %d\n", ONOFF);
     }
@@ -219,6 +219,11 @@ int main (void) {
     gpio_add_callback(gpiod_dev, &fim_cb_data_l);
 
     while(1) {
+        if(estaNoite == 1) {
+            k_msleep(Tempo_dormir);
+            estaNoite = 0;
+        }
+        gpio_pin_set(gpiob_dev, ONOFF, 1);
         int err3 = adc_read(adc_dev, &sequence3);
         int err4 = adc_read(adc_dev, &sequence4);
         int err5 = adc_read(adc_dev, &sequence5);
@@ -241,15 +246,18 @@ int main (void) {
             adc_raw_to_millivolts (ADC_VREF_MV, ADC_GAIN, ADC_RESOLUTION, &noitemv);
             uint32_t VL = Lmv - Omv;
             uint32_t VO = Omv;
+            ldrnoite = noitemv;
             printk("ADC Leste: %d (raw), %d mV\n", sample_buffer_L, VL);
             printk("ADC Oeste: %d (raw), %d mV\n", sample_buffer_O, VO);
             printk("ADC noite: %d (raw), %d mV\n", sample_buffer_noite, noitemv);
             printk("\n");
 
+            if(noitemv > Noite) {
+                gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+                k_msleep(6000);
+            }
             k_msleep(2000);
             gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-            k_msleep(2000);
-            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
         }
     }
     return 0;
