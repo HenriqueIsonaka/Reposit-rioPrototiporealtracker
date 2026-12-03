@@ -35,10 +35,10 @@ static struct k_work_delayable debounce_l;
 #define ADC_CHANNEL_ID_L   8 // PTB 0 --3
 #define ADC_CHANNEL_ID_O   9 //PTB 1 --4
 #define ADC_CHANNEL_ID_NOITE 12 // PTB 2
-#define margem_LDR 100 // a ser definido
-#define Delay_Leitura 2000 // a ser definido
-#define Noite   2000 // a ser definido
-#define Tempo_dormir  15000
+#define margem_LDR 80 // a ser definido
+#define Delay_Leitura 50 // a ser definido
+#define Noite   2600 // a ser definido
+#define Tempo_dormir  10000
 
 static int16_t sample_buffer_L;
 static int16_t sample_buffer_O;
@@ -59,7 +59,6 @@ int32_t ldrnoite = 0;
 void debounce_h_handler(struct k_work *work)
 {
     int estado = gpio_pin_get(gpioa_dev, PINO_FIMH);
-
     if (estado == 0) {
         LOG_INF("Fim de curso SUPERIOR acionado!");
         if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
@@ -76,7 +75,6 @@ void debounce_h_handler(struct k_work *work)
 void debounce_l_handler(struct k_work *work)
 {
     int estado = gpio_pin_get(gpiod_dev, PINO_FIML);
-
     if (estado == 0) {
         LOG_INF("Fim de curso INFERIOR acionado!");
         gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
@@ -223,7 +221,6 @@ int main (void) {
             k_msleep(Tempo_dormir);
             estaNoite = 0;
         }
-        gpio_pin_set(gpiob_dev, ONOFF, 1);
         int err3 = adc_read(adc_dev, &sequence3);
         int err4 = adc_read(adc_dev, &sequence4);
         int err5 = adc_read(adc_dev, &sequence5);
@@ -253,11 +250,20 @@ int main (void) {
             printk("\n");
 
             if(noitemv > Noite) {
+                gpio_pin_set(gpiob_dev, ONOFF, 1);
                 gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
                 k_msleep(6000);
+            } else if(VL > VO + margem_LDR) { // vai para Oeste 
+                gpio_pin_set(gpiob_dev, ONOFF, 1);
+                gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
+            } else if(VO > VL + margem_LDR) { // vai para Leste
+                gpio_pin_set(gpiob_dev, ONOFF, 1);
+                gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+            } else { 
+                gpio_pin_set(gpiob_dev, ONOFF, 0);
+                k_msleep(5000);
             }
-            k_msleep(2000);
-            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+            k_msleep(Delay_Leitura);
         }
     }
     return 0;
