@@ -19,7 +19,7 @@ LOG_MODULE_REGISTER(MEGABRAIN, LOG_LEVEL_DBG);
 #define PINO_FIMH 12 // PTA 12
 #define PINO_FIML 0 // PTD 0
 
-#define ONOFF 11 // PTB 11
+#define ONOFF 11 // PTB 11: rele auxiliar
 
 #define DEBOUNCE_TIME_MS 20
 
@@ -35,10 +35,13 @@ static struct k_work_delayable debounce_l;
 #define ADC_CHANNEL_ID_L   8 // PTB 0 --3
 #define ADC_CHANNEL_ID_O   9 //PTB 1 --4
 #define ADC_CHANNEL_ID_NOITE 12 // PTB 2
-#define margem_LDR 80 // a ser definido
-#define Delay_Leitura 50 // a ser definido
+#define margem_LDR 90 // a ser definido
+#define Delay_Leitura 100 // a ser definido
 #define Noite   2600 // a ser definido
-#define Tempo_dormir  10000
+#define Tempo_dormir  10000 // soma com tempo fixado
+//#define TEMPO_RETORNO 6000
+#define FIXADO 5000
+#define RETORNO_u 500000
 
 static int16_t sample_buffer_L;
 static int16_t sample_buffer_O;
@@ -46,6 +49,7 @@ static int16_t sample_buffer_noite;
 
 int verificador = 0;
 int estaNoite = 0;
+int limite = 0; 
 
 const struct device *gpioa_dev = DEVICE_DT_GET(PORTA_A);
 const struct device *gpiob_dev = DEVICE_DT_GET(PORTA_B);
@@ -56,19 +60,18 @@ static struct gpio_callback fim_cb_data_l;
 
 int32_t ldrnoite = 0;
 
+K_SEM_DEFINE(noite_sem, 0, 1);
+
 void debounce_h_handler(struct k_work *work)
 {
     int estado = gpio_pin_get(gpioa_dev, PINO_FIMH);
     if (estado == 0) {
         LOG_INF("Fim de curso SUPERIOR acionado!");
-        if(gpio_pin_get(gpiob_dev, PINO_RELE1) == 1) {
-            gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-        } else {
-            gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
-        }
-        k_busy_wait(1000000);
+        gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
+        k_busy_wait(RETORNO_u);
         gpio_pin_set(gpiob_dev, ONOFF, 0);
         LOG_INF("feito alto");
+        limite = 1;
     }
 }
 
@@ -78,12 +81,14 @@ void debounce_l_handler(struct k_work *work)
     if (estado == 0) {
         LOG_INF("Fim de curso INFERIOR acionado!");
         gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
-        k_busy_wait(1000000);
+        k_busy_wait(RETORNO_u);
         gpio_pin_set(gpiob_dev, ONOFF, 0);
         LOG_INF("feito baixo");
         if(ldrnoite > Noite) {
             estaNoite = 1;
+            k_sem_give(&noite_sem);
         }
+        limite = 1;
     }
 }
 void fim_isr_h (const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
@@ -217,6 +222,10 @@ int main (void) {
     gpio_add_callback(gpiod_dev, &fim_cb_data_l);
 
     while(1) {
+        if(limite == 1) {
+            k_msleep(FIXADO);
+            limite = 0;
+        }
         if(estaNoite == 1) {
             k_msleep(Tempo_dormir);
             estaNoite = 0;
@@ -252,16 +261,16 @@ int main (void) {
             if(noitemv > Noite) {
                 gpio_pin_set(gpiob_dev, ONOFF, 1);
                 gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
-                k_msleep(6000);
-            } else if(VL > VO + margem_LDR) { // vai para Oeste 
+                k_sem_take(&noite_sem, K_FOREVER);
+            } else if(VL > VO + margem_LDR && limite == 0) { // vai para Oeste 
                 gpio_pin_set(gpiob_dev, ONOFF, 1);
                 gpio_port_set_bits_raw(gpiob_dev, PIN_MASK);
-            } else if(VO > VL + margem_LDR) { // vai para Leste
+            } else if(VO > VL + margem_LDR && limite == 0) { // vai para Leste
                 gpio_pin_set(gpiob_dev, ONOFF, 1);
                 gpio_port_clear_bits_raw(gpiob_dev, PIN_MASK);
             } else { 
                 gpio_pin_set(gpiob_dev, ONOFF, 0);
-                k_msleep(5000);
+                limite = 1;
             }
             k_msleep(Delay_Leitura);
         }
