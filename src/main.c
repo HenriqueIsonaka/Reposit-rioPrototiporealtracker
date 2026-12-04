@@ -35,7 +35,7 @@ static struct k_work_delayable debounce_l;
 #define ADC_CHANNEL_ID_L   8 // PTB 0 --3
 #define ADC_CHANNEL_ID_O   9 //PTB 1 --4
 #define ADC_CHANNEL_ID_NOITE 12 // PTB 2
-#define margem_LDR 90 // a ser definido
+#define margem_LDR 100 // a ser definido
 #define Delay_Leitura 100 // a ser definido
 #define Noite   2600 // a ser definido
 #define Tempo_dormir  10000 // soma com tempo fixado
